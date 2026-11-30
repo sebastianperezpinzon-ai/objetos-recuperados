@@ -45,13 +45,13 @@
         const API_BASE_URL = '';
 
         async function procesarLogin(event) {
-            event.preventDefault(); // Evita el recargado de la página
+            event.preventDefault(); 
             
             const correoInput = document.getElementById('correoUsuario').value.trim().toLowerCase();
             const passwordInput = document.getElementById('passwordUsuario').value;
             const errorDiv = document.getElementById('mensajeError');
 
-            // Limpiamos mensajes de error previos
+            // mensajes de error previos
             errorDiv.style.display = 'none';
 
             try {
