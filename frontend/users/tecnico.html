@@ -167,9 +167,10 @@
     // Validar sesión activa del usuario Técnico
     const usuarioActivo = JSON.parse(localStorage.getItem('ecos_usuario_activo'));
     if (!usuarioActivo) {
-        window.location.href = 'login.html';
+        window.location.href = '../login.html';
     }
 
+    const API_URL = 'https://objetos-recuperadosean.onrender.com/api';
     let objetosInventario = [];
 
     // Función auxiliar: Lectura asíncrona de la imagen a Base64
@@ -186,7 +187,7 @@
     async function guardarElemento(event) {
         event.preventDefault();
 
-        const inputFoto = document.getElementById('fotoElemento') || document.getElementById('fotoObjeto');
+        const inputFoto = document.getElementById('fotoElemento');
         const archivo = inputFoto && inputFoto.files ? inputFoto.files[0] : null;
         let cadenaBase64 = null;
 
@@ -208,16 +209,19 @@
         };
 
         try {
-            const response = await fetch('https://objetos-recuperadosean.onrender.com/api/objetos', {
+            const response = await fetch(`${API_URL}/objetos`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(nuevoObjeto)
             });
 
-            if (!response.ok) throw new Error('Error al registrar el objeto');
+            if (!response.ok) {
+                const errData = await response.json().catch(() => ({}));
+                throw new Error(errData.detail || `Error HTTP ${response.status} al registrar el objeto`);
+            }
 
             const resultado = await response.json();
-            alert(`Objeto #${resultado.data.codigo} registrado exitosamente en Supabase.`);
+            alert(`Objeto #${resultado.data.codigo} registrado exitosamente.`);
             
             cerrarModalCarga();
             cargarTablaTecnico();
@@ -228,12 +232,16 @@
 
     // Consultar tabla de técnico
     async function cargarTablaTecnico() {
-        const tbody = document.getElementById('cuerpoTablaTecnico') || document.getElementById('cuerpoTablaAdmin');
+        const tbody = document.getElementById('cuerpoTablaTecnico');
         if (!tbody) return;
 
         try {
-            const response = await fetch('https://objetos-recuperadosean.onrender.com/api/objetos');
-            if (!response.ok) throw new Error('Error de conexión');
+            const response = await fetch(`${API_URL}/objetos`);
+            if (!response.ok) {
+                const errData = await response.json().catch(() => ({}));
+                const detalle = errData.detail || `HTTP ${response.status} (${response.statusText})`;
+                throw new Error(detalle);
+            }
 
             objetosInventario = await response.json();
             
@@ -243,7 +251,9 @@
             if (elemContador) elemContador.innerText = activosCount;
 
             // Filtrado dinámico por búsqueda
-            const terminoBusqueda = document.getElementById('buscadorCodigo') ? document.getElementById('buscadorCodigo').value.trim().toLowerCase().replace('#', '') : "";
+            const terminoBusqueda = document.getElementById('buscadorCodigo')
+                ? document.getElementById('buscadorCodigo').value.trim().toLowerCase().replace('#', '')
+                : "";
             
             const filtrados = objetosInventario.filter(obj => {
                 const coincideCodigo = String(obj.codigo).toLowerCase().includes(terminoBusqueda);
@@ -279,7 +289,7 @@
             });
         } catch (error) {
             console.error('Error al cargar inventario:', error);
-            tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color: red; padding: 1rem;">Error de conexión con el servidor backend.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color: #d93025; padding: 1rem;"><strong>Error del servidor:</strong> ${error.message}</td></tr>`;
         }
     }
 
@@ -321,7 +331,6 @@
         if (fechaInput) fechaInput.valueAsDate = ahora;
         if (horaInput) horaInput.value = `${String(ahora.getHours()).padStart(2, '0')}:${String(ahora.getMinutes()).padStart(2, '0')}`;
 
-        // Limpieza del campo del responsable
         const inputFuncionario = document.getElementById('bajaFuncionario');
         if (inputFuncionario) {
             inputFuncionario.value = '';
@@ -355,17 +364,21 @@
             hora_salida: document.getElementById('bajaHora').value,
             categoria_retira: document.getElementById('bajaCategoria').value,
             nombre_retira: document.getElementById('bajaNombre').value,
-            id_funcionario: usuarioActivo.id_usuario // Firma digital de la cuenta autenticada
+            funcionario_procesa: funcionarioTurno,
+            id_funcionario: usuarioActivo.id_usuario
         };
 
         try {
-            const response = await fetch('https://objetos-recuperadosean.onrender.com/api/objetos/baja', {
+            const response = await fetch(`${API_URL}/objetos/baja`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(datosBaja)
             });
 
-            if (!response.ok) throw new Error('Error al registrar la salida en el servidor');
+            if (!response.ok) {
+                const errData = await response.json().catch(() => ({}));
+                throw new Error(errData.detail || 'Error al registrar la salida en el servidor');
+            }
 
             const resultado = await response.json();
             alert(resultado.mensaje);
