@@ -3,7 +3,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from typing import Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import psycopg2
@@ -28,7 +28,7 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 def get_db_connection():
     if not DATABASE_URL:
         raise RuntimeError("Falta configurar la variable de entorno DATABASE_URL.")
-    return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
+    return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor, connect_timeout=10)
 
 
 # ==========================================
@@ -55,6 +55,7 @@ class BajaRequest(BaseModel):
     categoria_retira: str
     nombre_retira: str
     id_funcionario: Optional[int] = None
+    funcionario_procesa: Optional[str] = None
     funcionario_turno: Optional[str] = None
     funcionario_entrega: Optional[str] = None
 
@@ -84,7 +85,7 @@ def enviar_correo_reclamo(reclamo: ReclamoRequest, info_objeto: dict):
     correo_logistica = os.getenv("CORREO_LOGISTICA", "").strip()
 
     if not smtp_user or not smtp_password:
-        raise RuntimeError("Faltan las credenciales SMTP_USER o SMTP_PASSWORD de Brevo en Vercel.")
+        raise RuntimeError("Faltan las credenciales SMTP_USER o SMTP_PASSWORD de Brevo.")
 
     if not sender_email:
         raise RuntimeError("Falta configurar SENDER_EMAIL (remitente verificado en Brevo).")
@@ -113,8 +114,8 @@ def enviar_correo_reclamo(reclamo: ReclamoRequest, info_objeto: dict):
                 <strong>Instrucciones para la entrega:</strong><br>
                 Acércate a la <strong>Central de Seguridad en el Sótano 1</strong> e indica el <strong>espacio físico exacto</strong> donde lo dejaste.<br><br>
                 <strong>Horarios de atención:</strong><br>
-                • Lunes a viernes: 9:00 a.m. a 11:00 a.m. y 5:00 p.m. a 7:00 p.m.<br>
-                • Sábados: 9:00 a.m. a 12:00 m.
+                - Lunes a viernes: 9:00 a.m. a 11:00 a.m. y 5:00 p.m. a 7:00 p.m.<br>
+                - Sábados: 9:00 a.m. a 12:00 m.
             </div>
             <p style="font-size: 0.85rem; color: #6C757D;">Este es un mensaje automático del sistema ECO-S.</p>
         </div>
@@ -154,20 +155,25 @@ def enviar_correo_reclamo(reclamo: ReclamoRequest, info_objeto: dict):
 # ==========================================
 @app.get("/api/ping-db")
 def ping_db():
-    conn = get_db_connection()
+    conn = None
     try:
+        conn = get_db_connection()
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS total FROM objetos;")
             total = cur.fetchone()["total"]
-            return {"mensaje": "Conexión a Neon PostgreSQL exitosa", "total_objetos": total}
+            return {"mensaje": "Conexión a PostgreSQL exitosa", "total_objetos": total}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Fallo de conexión DB: {str(e)}")
     finally:
-        conn.close()
+        if conn:
+            conn.close()
 
 
 @app.post("/api/auth/login")
 def login_usuario(credenciales: LoginRequest):
-    conn = get_db_connection()
+    conn = None
     try:
+        conn = get_db_connection()
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT * FROM usuarios WHERE LOWER(correo) = LOWER(%s) LIMIT 1;",
@@ -188,16 +194,23 @@ def login_usuario(credenciales: LoginRequest):
                     "rol": usuario.get("rol")
                 }
             }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error DB en login: {str(e)}")
     finally:
-        conn.close()
+        if conn:
+            conn.close()
 
 
 @app.get("/api/objetos")
-def listar_objetos():
-    conn = get_db_connection()
+def listar_objetos(solo_activos: bool = Query(False)):
+    conn = None
+    filtro_where = "WHERE o.estado_actual = 'Activo'" if solo_activos else ""
     try:
+        conn = get_db_connection()
         with conn.cursor() as cur:
-            cur.execute("""
+            cur.execute(f"""
                 SELECT o.*,
                        t.categoria_retira,
                        t.nombre_retira,
@@ -210,22 +223,31 @@ def listar_objetos():
                     WHERE ts.codigo_objeto = o.codigo
                     ORDER BY ts.id_salida DESC LIMIT 1
                 ) t ON true
+                {filtro_where}
                 ORDER BY o.codigo DESC;
             """)
             return cur.fetchall()
     except psycopg2.Error:
-        conn.rollback()
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM objetos ORDER BY codigo DESC;")
-            return cur.fetchall()
+        if conn:
+            conn.rollback()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT * FROM objetos {filtro_where.replace('o.', '')} ORDER BY codigo DESC;")
+                return cur.fetchall()
+        except Exception as e2:
+            raise HTTPException(status_code=500, detail=f"Error PostgreSQL al listar objetos: {str(e2)}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error de conexión con la base de datos: {str(e)}")
     finally:
-        conn.close()
+        if conn:
+            conn.close()
 
 
 @app.post("/api/objetos")
 def crear_objeto(objeto: ObjetoCreate):
-    conn = get_db_connection()
+    conn = None
     try:
+        conn = get_db_connection()
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO objetos (fecha_hallazgo, lugar_hallazgo, clasificacion, descripcion, ruta_foto, estado_actual)
@@ -242,17 +264,25 @@ def crear_objeto(objeto: ObjetoCreate):
             conn.commit()
             return {"mensaje": "Objeto registrado correctamente", "data": nuevo}
     except Exception as e:
-        conn.rollback()
+        if conn:
+            conn.rollback()
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        conn.close()
+        if conn:
+            conn.close()
 
 
 @app.post("/api/objetos/baja")
 def procesar_baja(baja: BajaRequest):
-    conn = get_db_connection()
-    responsable = (baja.funcionario_turno or baja.funcionario_entrega or "Sin registro").strip()
+    conn = None
+    responsable = (
+        baja.funcionario_procesa
+        or baja.funcionario_turno
+        or baja.funcionario_entrega
+        or "Sin registro"
+    ).strip()
     try:
+        conn = get_db_connection()
         with conn.cursor() as cur:
             cur.execute(
                 "UPDATE objetos SET estado_actual = %s WHERE codigo = %s RETURNING codigo;",
@@ -302,19 +332,23 @@ def procesar_baja(baja: BajaRequest):
             conn.commit()
             return {"mensaje": f"Salida del objeto #{baja.codigo_objeto} registrada exitosamente."}
     except HTTPException:
-        conn.rollback()
+        if conn:
+            conn.rollback()
         raise
     except Exception as e:
-        conn.rollback()
+        if conn:
+            conn.rollback()
         raise HTTPException(status_code=500, detail=f"Error SQL en baja: {str(e)}")
     finally:
-        conn.close()
+        if conn:
+            conn.close()
 
 
 @app.post("/api/objetos/solicitar-reclamo")
 def solicitar_reclamo(reclamo: ReclamoRequest):
-    conn = get_db_connection()
+    conn = None
     try:
+        conn = get_db_connection()
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT codigo, clasificacion, descripcion, lugar_hallazgo, fecha_hallazgo, estado_actual FROM objetos WHERE codigo = %s;",
@@ -337,24 +371,30 @@ def solicitar_reclamo(reclamo: ReclamoRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"No se pudo enviar el correo de notificación: {str(e)}")
     finally:
-        conn.close()
+        if conn:
+            conn.close()
 
 
 @app.get("/api/usuarios")
 def listar_usuarios():
-    conn = get_db_connection()
+    conn = None
     try:
+        conn = get_db_connection()
         with conn.cursor() as cur:
             cur.execute("SELECT id_usuario, correo, rol FROM usuarios ORDER BY id_usuario ASC;")
             return cur.fetchall()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
     finally:
-        conn.close()
+        if conn:
+            conn.close()
 
 
 @app.post("/api/usuarios")
 def crear_usuario(usuario: UsuarioCreate):
-    conn = get_db_connection()
+    conn = None
     try:
+        conn = get_db_connection()
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO usuarios (correo, password_hash, rol) VALUES (%s, %s, %s) RETURNING id_usuario, correo, rol;",
@@ -364,7 +404,9 @@ def crear_usuario(usuario: UsuarioCreate):
             conn.commit()
             return {"mensaje": "Usuario creado", "usuario": creado}
     except Exception as e:
-        conn.rollback()
+        if conn:
+            conn.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     finally:
-        conn.close()
+        if conn:
+            conn.close()
