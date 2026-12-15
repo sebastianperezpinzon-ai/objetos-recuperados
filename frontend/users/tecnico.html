@@ -5,6 +5,66 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Panel Técnico - ECO-S</title>
     <link rel="stylesheet" href="../css/styles.css">
+    <style>
+        .pagination-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 1rem;
+            margin-top: 1.25rem;
+            padding: 0.85rem 1rem;
+            background: var(--white, #ffffff);
+            border-radius: 8px;
+            box-shadow: var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.08));
+        }
+        .pagination-info {
+            font-size: 0.9rem;
+            color: #495057;
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+        }
+        .pagination-select {
+            padding: 0.35rem 0.6rem;
+            border: 1px solid #ced4da;
+            border-radius: 6px;
+            font-size: 0.85rem;
+            background-color: #fff;
+            cursor: pointer;
+        }
+        .pagination-controls {
+            display: flex;
+            align-items: center;
+            gap: 0.35rem;
+            flex-wrap: wrap;
+        }
+        .btn-page {
+            padding: 0.4rem 0.75rem;
+            border: 1px solid #ced4da;
+            background-color: #ffffff;
+            color: #212529;
+            border-radius: 6px;
+            font-size: 0.85rem;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+        .btn-page:hover:not(:disabled) {
+            background-color: #e9ecef;
+            border-color: #adb5bd;
+        }
+        .btn-page.active {
+            background-color: var(--primary-color, #005A43);
+            color: #ffffff;
+            border-color: var(--primary-color, #005A43);
+            font-weight: 600;
+        }
+        .btn-page:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+    </style>
 </head>
 <body>
 
@@ -57,6 +117,22 @@
                     </thead>
                     <tbody id="cuerpoTablaTecnico"></tbody>
                 </table>
+            </div>
+
+            <!-- Barra de Paginación -->
+            <div id="barraPaginacion" class="pagination-bar" style="display: none;">
+                <div class="pagination-info">
+                    <span id="infoPaginacion">Mostrando 0 - 0 de 0 objetos</span>
+                    <label for="filasPorPagina" style="margin: 0; font-size: 0.85rem;">
+                        Filas:
+                        <select id="filasPorPagina" class="pagination-select" onchange="cambiarTamanoPagina()">
+                            <option value="10" selected>10</option>
+                            <option value="20">20</option>
+                            <option value="50">50</option>
+                        </select>
+                    </label>
+                </div>
+                <div id="controlesPaginacion" class="pagination-controls"></div>
             </div>
 
         </main>
@@ -172,6 +248,8 @@
 
     const API_URL = 'https://objetos-recuperadosean.onrender.com/api';
     let objetosInventario = [];
+    let paginaActual = 1;
+    let registrosPorPagina = 10;
 
     // Función auxiliar: Lectura asíncrona de la imagen a Base64
     function convertirImagenABase64(archivo) {
@@ -224,16 +302,20 @@
             alert(`Objeto #${resultado.data.codigo} registrado exitosamente.`);
             
             cerrarModalCarga();
+            paginaActual = 1;
             cargarTablaTecnico();
         } catch (error) {
             alert(`Error: ${error.message}`);
         }
     }
 
-    // Consultar tabla de técnico
+    // Consultar datos del servidor (solo al cargar o actualizar inventario)
     async function cargarTablaTecnico() {
         const tbody = document.getElementById('cuerpoTablaTecnico');
+        const barraPag = document.getElementById('barraPaginacion');
         if (!tbody) return;
+
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding: 2rem; color: #6C757D;">Cargando inventario...</td></tr>`;
 
         try {
             const response = await fetch(`${API_URL}/objetos`);
@@ -250,53 +332,155 @@
             const elemContador = document.getElementById('contadorActivos');
             if (elemContador) elemContador.innerText = activosCount;
 
-            // Filtrado dinámico por búsqueda
-            const terminoBusqueda = document.getElementById('buscadorCodigo')
-                ? document.getElementById('buscadorCodigo').value.trim().toLowerCase().replace('#', '')
-                : "";
-            
-            const filtrados = objetosInventario.filter(obj => {
-                const coincideCodigo = String(obj.codigo).toLowerCase().includes(terminoBusqueda);
-                return coincideCodigo && obj.estado_actual === 'Activo';
-            });
-
-            tbody.innerHTML = '';
-
-            if (filtrados.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding: 2rem; color: #6C757D;">No hay objetos activos que coincidan con la consulta.</td></tr>`;
-                return;
-            }
-
-            filtrados.forEach(obj => {
-                const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td><strong>#${obj.codigo}</strong></td>
-                    <td>
-                        <img src="${obj.ruta_foto || 'https://via.placeholder.com/40?text=Foto'}" 
-                             alt="Foto #${obj.codigo}" 
-                             class="img-miniatura-zoom">
-                    </td>
-                    <td><span class="tag-category">${obj.clasificacion}</span></td>
-                    <td>${obj.descripcion}</td>
-                    <td>${obj.lugar_hallazgo}</td>
-                    <td>${obj.fecha_hallazgo}</td>
-                    <td><span class="badge bg-success">${obj.estado_actual}</span></td>
-                    <td>
-                        <button class="btn-sm btn-baja" onclick="abrirBaja(${obj.codigo})">Procesar Salida</button>
-                    </td>
-                `;
-                tbody.appendChild(tr);
-            });
+            renderizarTablaPaginada();
         } catch (error) {
             console.error('Error al cargar inventario:', error);
+            if (barraPag) barraPag.style.display = 'none';
             tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color: #d93025; padding: 1rem;"><strong>Error del servidor:</strong> ${error.message}</td></tr>`;
         }
     }
 
-    // Listener para búsqueda dinámica
+    // Filtrar y dibujar la página actual en memoria (instantáneo, sin consumir red)
+    function renderizarTablaPaginada() {
+        const tbody = document.getElementById('cuerpoTablaTecnico');
+        const barraPag = document.getElementById('barraPaginacion');
+        const infoPag = document.getElementById('infoPaginacion');
+        const controlesPag = document.getElementById('controlesPaginacion');
+        if (!tbody) return;
+
+        const terminoBusqueda = document.getElementById('buscadorCodigo')
+            ? document.getElementById('buscadorCodigo').value.trim().toLowerCase().replace('#', '')
+            : "";
+        
+        const filtrados = objetosInventario.filter(obj => {
+            const coincideCodigo = String(obj.codigo).toLowerCase().includes(terminoBusqueda);
+            return coincideCodigo && obj.estado_actual === 'Activo';
+        });
+
+        tbody.innerHTML = '';
+
+        if (filtrados.length === 0) {
+            if (barraPag) barraPag.style.display = 'none';
+            tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding: 2rem; color: #6C757D;">No hay objetos activos que coincidan con la consulta.</td></tr>`;
+            return;
+        }
+
+        const totalRegistros = filtrados.length;
+        const totalPaginas = Math.ceil(totalRegistros / registrosPorPagina);
+
+        if (paginaActual > totalPaginas) paginaActual = totalPaginas;
+        if (paginaActual < 1) paginaActual = 1;
+
+        const inicio = (paginaActual - 1) * registrosPorPagina;
+        const fin = Math.min(inicio + registrosPorPagina, totalRegistros);
+        const objetosPagina = filtrados.slice(inicio, fin);
+
+        objetosPagina.forEach(obj => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td><strong>#${obj.codigo}</strong></td>
+                <td>
+                    <img src="${obj.ruta_foto || 'https://via.placeholder.com/40?text=Foto'}" 
+                         alt="Foto #${obj.codigo}" 
+                         class="img-miniatura-zoom"
+                         loading="lazy">
+                </td>
+                <td><span class="tag-category">${obj.clasificacion}</span></td>
+                <td>${obj.descripcion}</td>
+                <td>${obj.lugar_hallazgo}</td>
+                <td>${obj.fecha_hallazgo}</td>
+                <td><span class="badge bg-success">${obj.estado_actual}</span></td>
+                <td>
+                    <button class="btn-sm btn-baja" onclick="abrirBaja(${obj.codigo})">Procesar Salida</button>
+                </td>
+            `;
+            tbody.appendChild(tr);
+        });
+
+        // Actualizar barra e información de paginación
+        if (barraPag) barraPag.style.display = 'flex';
+        if (infoPag) infoPag.innerText = `Mostrando ${inicio + 1} - ${fin} de ${totalRegistros} objetos`;
+
+        if (controlesPag) {
+            controlesPag.innerHTML = '';
+
+            // Botón Anterior
+            const btnPrev = document.createElement('button');
+            btnPrev.className = 'btn-page';
+            btnPrev.innerText = '« Anterior';
+            btnPrev.disabled = paginaActual === 1;
+            btnPrev.onclick = () => irAPagina(paginaActual - 1);
+            controlesPag.appendChild(btnPrev);
+
+            // Rango dinámico de botones numéricos (máx. 5 visibles)
+            let pagInicio = Math.max(1, paginaActual - 2);
+            let pagFin = Math.min(totalPaginas, pagInicio + 4);
+            if (pagFin - pagInicio < 4) {
+                pagInicio = Math.max(1, pagFin - 4);
+            }
+
+            if (pagInicio > 1) {
+                controlesPag.appendChild(crearBotonPagina(1));
+                if (pagInicio > 2) {
+                    const dots = document.createElement('span');
+                    dots.innerText = '...';
+                    dots.style.padding = '0 0.25rem';
+                    controlesPag.appendChild(dots);
+                }
+            }
+
+            for (let i = pagInicio; i <= pagFin; i++) {
+                controlesPag.appendChild(crearBotonPagina(i));
+            }
+
+            if (pagFin < totalPaginas) {
+                if (pagFin < totalPaginas - 1) {
+                    const dots = document.createElement('span');
+                    dots.innerText = '...';
+                    dots.style.padding = '0 0.25rem';
+                    controlesPag.appendChild(dots);
+                }
+                controlesPag.appendChild(crearBotonPagina(totalPaginas));
+            }
+
+            // Botón Siguiente
+            const btnNext = document.createElement('button');
+            btnNext.className = 'btn-page';
+            btnNext.innerText = 'Siguiente »';
+            btnNext.disabled = paginaActual === totalPaginas;
+            btnNext.onclick = () => irAPagina(paginaActual + 1);
+            controlesPag.appendChild(btnNext);
+        }
+    }
+
+    function crearBotonPagina(numeroPagina) {
+        const btn = document.createElement('button');
+        btn.className = `btn-page ${numeroPagina === paginaActual ? 'active' : ''}`;
+        btn.innerText = numeroPagina;
+        btn.onclick = () => irAPagina(numeroPagina);
+        return btn;
+    }
+
+    function irAPagina(nuevaPagina) {
+        paginaActual = nuevaPagina;
+        renderizarTablaPaginada();
+        document.querySelector('.table-container')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function cambiarTamanoPagina() {
+        const select = document.getElementById('filasPorPagina');
+        registrosPorPagina = parseInt(select.value, 10) || 10;
+        paginaActual = 1;
+        renderizarTablaPaginada();
+    }
+
+    // Listener para búsqueda dinámica (filtra en memoria y reinicia a página 1)
     const inputBuscador = document.getElementById('buscadorCodigo');
     if (inputBuscador) {
-        inputBuscador.addEventListener('input', cargarTablaTecnico);
+        inputBuscador.addEventListener('input', () => {
+            paginaActual = 1;
+            renderizarTablaPaginada();
+        });
     }
 
     // Modales de Carga
